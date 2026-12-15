@@ -13,6 +13,11 @@ export interface NeoObject {
   missDistanceKm: number;
 }
 
+export interface NeoDay {
+  date: string;
+  objects: NeoObject[];
+}
+
 interface NeoFeedResponse {
   near_earth_objects: Record<string, RawNeoObject[]>;
 }
@@ -30,15 +35,16 @@ interface RawNeoObject {
 }
 
 /**
- * NASA's NeoWs feed, for a single day. `date` must be YYYY-MM-DD and is passed in
- * rather than read from the clock so that it forms part of the cache key.
+ * NASA's NeoWs feed. The range is capped at seven days by the API. Both dates must
+ * be YYYY-MM-DD and are passed in rather than read from the clock, so they form
+ * part of the cache key.
  */
-export async function getNeoFeed(date: string): Promise<NeoObject[]> {
+export async function getNeoFeed(startDate: string, endDate: string): Promise<NeoDay[]> {
   "use cache";
   cacheLife("hours");
 
   const apiKey = process.env.NASA_API_KEY ?? "DEMO_KEY";
-  const url = `https://api.nasa.gov/neo/rest/v1/feed?start_date=${date}&end_date=${date}&api_key=${apiKey}`;
+  const url = `https://api.nasa.gov/neo/rest/v1/feed?start_date=${startDate}&end_date=${endDate}&api_key=${apiKey}`;
 
   const response = await fetch(url);
   if (!response.ok) {
@@ -47,24 +53,30 @@ export async function getNeoFeed(date: string): Promise<NeoObject[]> {
 
   const data: NeoFeedResponse = await response.json();
 
-  return (data.near_earth_objects[date] ?? [])
-    .filter((raw) => raw.close_approach_data.length > 0)
-    .map((raw) => {
-      const approach = raw.close_approach_data[0];
-      const { estimated_diameter_min: min, estimated_diameter_max: max } =
-        raw.estimated_diameter.meters;
+  return Object.entries(data.near_earth_objects)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, raws]) => ({ date, objects: raws.filter(hasApproach).map(toNeoObject) }));
+}
 
-      return {
-        nasaId: raw.id,
-        name: raw.name.replace(/^\((.*)\)$/, "$1"),
-        diameterMinMeters: min,
-        diameterMaxMeters: max,
-        diameterMeanMeters: (min + max) / 2,
-        isPotentiallyHazardous: raw.is_potentially_hazardous_asteroid,
-        isSentryObject: raw.is_sentry_object,
-        velocityKmPerSecond: parseFloat(approach.relative_velocity.kilometers_per_second),
-        missDistanceLunar: parseFloat(approach.miss_distance.lunar),
-        missDistanceKm: parseFloat(approach.miss_distance.kilometers),
-      };
-    });
+function hasApproach(raw: RawNeoObject) {
+  return raw.close_approach_data.length > 0;
+}
+
+function toNeoObject(raw: RawNeoObject): NeoObject {
+  const approach = raw.close_approach_data[0];
+  const { estimated_diameter_min: min, estimated_diameter_max: max } =
+    raw.estimated_diameter.meters;
+
+  return {
+    nasaId: raw.id,
+    name: raw.name.replace(/^\((.*)\)$/, "$1"),
+    diameterMinMeters: min,
+    diameterMaxMeters: max,
+    diameterMeanMeters: (min + max) / 2,
+    isPotentiallyHazardous: raw.is_potentially_hazardous_asteroid,
+    isSentryObject: raw.is_sentry_object,
+    velocityKmPerSecond: parseFloat(approach.relative_velocity.kilometers_per_second),
+    missDistanceLunar: parseFloat(approach.miss_distance.lunar),
+    missDistanceKm: parseFloat(approach.miss_distance.kilometers),
+  };
 }
